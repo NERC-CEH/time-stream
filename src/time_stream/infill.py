@@ -52,6 +52,8 @@ class InfillCtx:
 class InfillMethod(Operation, ABC):
     """Base class for infill methods."""
 
+    fills_series_ends: bool = False
+
     def _infilled_column_name(self, infill_column: str) -> str:
         """Return the name of the infilled column."""
         return f"{infill_column}_{self.name}"
@@ -168,7 +170,8 @@ class InfillMethodPipeline:
         Take into account:
         - Observation interval - constraining the time series to a specific datetime range
         - Maximum gap size - constraining the infilling to gaps of a maximum size
-        - Start and end gaps - constraining so nulls at the beginning and end of the series remain null.
+        - Start and end gaps - nulls at the beginning and end of the series remain null, unless the infill method
+          fills series ends.
 
         Returns:
             Polars expression that can be used to determine which values to infill (True) or not (False)
@@ -188,13 +191,14 @@ class InfillMethodPipeline:
             time_dtype = self.ctx.df.schema[self.ctx.time_name]
             filter_expr = filter_expr & get_date_filter(self.ctx.time_name, self.observation_interval, time_dtype)
 
-        # Make a mask to ensure that Nulls at the beginning and end of the series remain null.
-        not_null_mask = pl.col(self.column).is_not_null()
-        row_idx = pl.arange(0, pl.len())
-        filter_expr = filter_expr & row_idx.is_between(
-            (row_idx.filter(not_null_mask).min()),  # first True
-            (row_idx.filter(not_null_mask).max()),  # last True
-        )
+        if not self.infill_method.fills_series_ends:
+            # Make a mask to ensure that Nulls at the beginning and end of the series remain null.
+            not_null_mask = pl.col(self.column).is_not_null()
+            row_idx = pl.arange(0, pl.len())
+            filter_expr = filter_expr & row_idx.is_between(
+                (row_idx.filter(not_null_mask).min()),  # first True
+                (row_idx.filter(not_null_mask).max()),  # last True
+            )
 
         return filter_expr
 
@@ -381,6 +385,55 @@ class PchipInterpolation(ScipyInterpolation):
     def _create_interpolator(self, x_valid: np.ndarray, y_valid: np.ndarray) -> Any:
         """Create scipy PCHIP interpolator."""
         return PchipInterpolator(x_valid, y_valid, **self.scipy_kwargs)
+
+
+@InfillMethod.register
+class FixedValue(InfillMethod):
+    """Infills missing values with a fixed value.
+
+    Unlike the interpolation methods, it needs no surrounding data, so nulls at the start and end of the series are
+    filled too.
+    """
+
+    name = "fixed_value"
+    fills_series_ends = True
+
+    def __init__(self, value: int | float):
+        """Initialize the fixed value infill method.
+
+        Args:
+            value: The value to fill missing values with.
+        """
+        self.value = value
+
+    def _fill(self, df: pl.DataFrame, infill_column: str, ctx: InfillCtx) -> pl.DataFrame:
+        """Fill missing values with the fixed value, keeping the column's dtype.
+
+        Args:
+            df: The DataFrame to infill.
+            infill_column: The column to infill.
+            ctx: The infill context.
+
+        Returns:
+            pl.DataFrame with infilled values.
+
+        Raises:
+            InfillError: If the value cannot be represented in the column's dtype.
+        """
+        dtype = df.schema[infill_column]
+
+        # Check the fill value is compatible with the column's datatype.
+        fill_value = pl.Series([self.value]).cast(dtype, strict=False).item()
+        if fill_value is None or (not dtype.is_float() and fill_value != self.value):
+            raise InfillError(
+                f"Fixed value {self.value!r} cannot be represented in column '{infill_column}' of type {dtype}."
+            )
+
+        return df.with_columns(
+            pl.col(infill_column)
+            .fill_null(pl.lit(fill_value, dtype=dtype))
+            .alias(self._infilled_column_name(infill_column))
+        )
 
 
 class AltDataInfill(InfillMethod, ABC):
