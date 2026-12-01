@@ -12,6 +12,7 @@ from time_stream.base import TimeFrame
 from time_stream.exceptions import (
     ColumnNotFoundError,
     ColumnTypeError,
+    InfillError,
     InfillInsufficientValuesError,
     PeriodicityError,
     RegistryKeyTypeError,
@@ -23,6 +24,7 @@ from time_stream.infill import (
     AltDataDynamic,
     BSplineInterpolation,
     CubicInterpolation,
+    FixedValue,
     InfillCtx,
     InfillMethod,
     InfillMethodPipeline,
@@ -159,12 +161,36 @@ class TestInfillMethodPipeline:
         df = df.with_columns(pl.Series("timestamp", [datetime(2025, 1, d) for d in range(1, len(df) + 1)]))
 
         ctx = InfillCtx(df, "timestamp", Mock())
-        pipeline = InfillMethodPipeline(Mock(), ctx, "values", observation_interval, max_gap_size)
+        infill_method = Mock(fills_series_ends=False)
+        pipeline = InfillMethodPipeline(infill_method, ctx, "values", observation_interval, max_gap_size)
 
         # Get the mask
         mask = pipeline._infill_mask()
 
         # Apply the mask
+        df = gap_size_count(df, "values")
+        result = not df.filter(mask).is_empty()
+        assert result == expected
+
+    @pytest.mark.parametrize(
+        "df,expected",
+        [
+            (START_GAP, True),
+            (END_GAP, True),
+            (ALL_NULL, True),
+            (COMPLETE, False),
+        ],
+        ids=["start gap", "end gap", "all null", "complete"],
+    )
+    def test_infill_mask_fills_series_ends(self, df: pl.DataFrame, expected: bool) -> None:
+        """Test that the mask includes nulls at the series ends for a method that fills them."""
+        df = df.with_columns(pl.Series("timestamp", [datetime(2025, 1, d) for d in range(1, len(df) + 1)]))
+
+        ctx = InfillCtx(df, "timestamp", Mock())
+        pipeline = InfillMethodPipeline(Mock(fills_series_ends=True), ctx, "values")
+
+        mask = pipeline._infill_mask()
+
         df = gap_size_count(df, "values")
         result = not df.filter(mask).is_empty()
         assert result == expected
@@ -399,6 +425,138 @@ class TestPchipInterpolation:
         result = PchipInterpolation()._fill(COMPLETE, "values", ctx)
         expected = pl.Series("values_pchip", COMPLETE)
         assert_series_equal(result["values_pchip"], expected)
+
+
+class TestFixedValue:
+    """Tests for the FixedValue infill method."""
+
+    @staticmethod
+    def setup_df(values: list, dtype: type[pl.DataType] = pl.Float64) -> pl.DataFrame:
+        """Build a daily DataFrame from a list of values."""
+        return pl.DataFrame(
+            {
+                TIME_COLUMN: [datetime(2025, 1, d) for d in range(1, len(values) + 1)],
+                "values": pl.Series(values, dtype=dtype),
+            }
+        )
+
+    def test_get_with_string(self) -> None:
+        """Test InfillMethod.get() resolves the name and passes on the value."""
+        infill = InfillMethod.get("fixed_value", value=0)
+        assert isinstance(infill, FixedValue)
+        assert infill.value == 0
+
+    @pytest.mark.parametrize(
+        "values,expected",
+        [
+            ([1.0, None, 3.0, None, 5.0], [1.0, 0.0, 3.0, 0.0, 5.0]),
+            ([1.0, None, None, 4.0], [1.0, 0.0, 0.0, 4.0]),
+            ([None, 2.0, 3.0], [0.0, 2.0, 3.0]),
+            ([1.0, 2.0, None], [1.0, 2.0, 0.0]),
+            ([None, None, None], [0.0, 0.0, 0.0]),
+        ],
+        ids=["single gaps", "multi-step gap", "start gap", "end gap", "all null"],
+    )
+    def test_fills_gaps(self, values: list, expected: list) -> None:
+        """Test that gaps are filled with the value, including at the series ends."""
+        result = FixedValue(0).apply(self.setup_df(values), TIME_COLUMN, PERIODICITY, "values")
+        assert_frame_equal(result, self.setup_df(expected), check_column_order=False)
+
+    def test_complete_data_unchanged(self) -> None:
+        """Test that complete data is returned unchanged."""
+        df = self.setup_df([1.0, 2.0, 3.0])
+        result = FixedValue(0).apply(df, TIME_COLUMN, PERIODICITY, "values")
+        assert_frame_equal(result, df)
+
+    @pytest.mark.parametrize(
+        "max_gap_size,observation_interval,expected",
+        [
+            (2, None, [1.0, 0.0, 3.0, 4.0, 5.0, 6.0, 0.0, 0.0, 9.0, None, None, None, 13.0]),
+            (None, datetime(2025, 1, 3), [1.0, None, 3.0, 4.0, 5.0, 6.0, 0.0, 0.0, 9.0, 0.0, 0.0, 0.0, 13.0]),
+            (2, datetime(2025, 1, 3), [1.0, None, 3.0, 4.0, 5.0, 6.0, 0.0, 0.0, 9.0, None, None, None, 13.0]),
+        ],
+        ids=["max gap size", "observation interval", "both"],
+    )
+    def test_constraints(self, max_gap_size: int | None, observation_interval: datetime | None, expected: list) -> None:
+        """Test that max_gap_size and observation_interval limit which gaps are filled."""
+        df = VARYING_GAPS.with_columns(
+            pl.Series(TIME_COLUMN, [datetime(2025, 1, d) for d in range(1, len(VARYING_GAPS) + 1)])
+        )
+        result = FixedValue(0).apply(df, TIME_COLUMN, PERIODICITY, "values", observation_interval, max_gap_size)
+        assert_frame_equal(result, self.setup_df(expected), check_column_order=False)
+
+    @pytest.mark.parametrize(
+        "dtype,value,expected",
+        [
+            (pl.Int64, 0, [1, 0, 3]),
+            (pl.Int64, -2, [1, -2, 3]),
+            (pl.Int64, 5.0, [1, 5, 3]),
+            (pl.Int32, 7, [1, 7, 3]),
+            (pl.Int8, 127, [1, 127, 3]),
+            (pl.UInt32, 7, [1, 7, 3]),
+            (pl.Float64, 0, [1.0, 0.0, 3.0]),
+            (pl.Float64, -1.5, [1.0, -1.5, 3.0]),
+            (pl.Float32, 0.1, [1.0, 0.1, 3.0]),
+            (pl.Float64, float("inf"), [1.0, float("inf"), 3.0]),
+            (pl.Float32, 1e40, [1.0, float("inf"), 3.0]),
+        ],
+        ids=[
+            "int into int64",
+            "negative int into int64",
+            "whole float into int64",
+            "int into int32",
+            "int8 max into int8",
+            "int into uint32",
+            "int into float64",
+            "float into float64",
+            "float into float32",
+            "inf into float64",
+            "overflow float32 gives inf",
+        ],
+    )
+    def test_keeps_column_dtype(self, dtype: type[pl.DataType], value: int | float, expected: list) -> None:
+        """Test that the filled column keeps its dtype."""
+        df = self.setup_df([1, None, 3], dtype)
+        result = FixedValue(value).apply(df, TIME_COLUMN, PERIODICITY, "values")
+        assert_frame_equal(result, self.setup_df(expected, dtype), check_column_order=False)
+
+    def test_other_columns_unchanged(self) -> None:
+        """Test that only the infill column is filled when the frame holds columns of other dtypes."""
+        df = pl.DataFrame(
+            {
+                TIME_COLUMN: [datetime(2025, 1, d) for d in range(1, 4)],
+                "values": pl.Series([1, None, 3], dtype=pl.Int64),
+                "floats": [1.5, None, 3.5],
+                "strings": ["a", None, "c"],
+                "bools": [True, None, False],
+            }
+        )
+        result = FixedValue(0).apply(df, TIME_COLUMN, PERIODICITY, "values")
+        expected = df.with_columns(pl.Series("values", [1, 0, 3], dtype=pl.Int64))
+        assert_frame_equal(result, expected)
+
+    @pytest.mark.parametrize(
+        "dtype,values,value",
+        [
+            (pl.Int64, [1, None, 3], 0.5),
+            (pl.Int8, [1, None, 3], 300),
+            (pl.Int32, [1, None, 3], 2**31),
+            (pl.UInt32, [1, None, 3], -1),
+            (pl.String, ["a", None, "c"], 0),
+        ],
+        ids=[
+            "fraction into int",
+            "overflow int8",
+            "overflow int32",
+            "negative into uint",
+            "number into string",
+        ],
+    )
+    def test_value_not_representable_raises(self, dtype: type[pl.DataType], values: list, value: int | float) -> None:
+        """Test that a value the column dtype cannot hold raises an error."""
+        df = self.setup_df(values, dtype)
+        with pytest.raises(InfillError, match="cannot be represented"):
+            FixedValue(value).apply(df, TIME_COLUMN, PERIODICITY, "values")
 
 
 class TestApply:
