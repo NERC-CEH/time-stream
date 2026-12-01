@@ -260,6 +260,23 @@ Shape-preserving methods
 
     **Example usage:** ``tf_filled = tf.infill("akima", "flow", max_gap_size=5)``
 
+Fixed value
+~~~~~~~~~~~
+
+``fixed_value``
+^^^^^^^^^^^^^^^
+:class:`time_stream.infill.FixedValue`
+
+    **What it does:** Fills every missing value with a value you choose.
+
+    **When to use:** When the true value in a gap is known, such as shortwave radiation, which is zero at night.
+    It doesn't look at surrounding data, so gaps at the start and end of the series are filled too.
+
+    **Additional args:**
+        ``value``: The value to fill with. It must fit the column's data type: ``0.5`` cannot fill an integer column.
+
+    **Example usage:** ``tf_filled = tf.infill("fixed_value", "radiation", value=0)``
+
 .. note::
 
    All methods honour the maximum gap limit: they will only fill runs of missing values up to your chosen length,
@@ -268,7 +285,8 @@ Shape-preserving methods
 .. note::
 
     For infill methods using interpolation techniques, NaN values at the very beginning and very end of a timeseries
-    will remain NaN; there is no pre- or post- data to constrain the infilling method.
+    will remain NaN; there is no pre- or post- data to constrain the infilling method. ``fixed_value`` needs no
+    surrounding data, so it fills these too.
 
 Column selection
 ----------------
