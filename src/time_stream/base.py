@@ -8,6 +8,7 @@ metadata, and derived operations.
 Main responsibilities
 ---------------------
 1. **Time management**:
+
    - Validates that the time column exists and has a temporal dtype.
    - Enforces resolution and periodicity of the time series.
    - Uses time anchoring to define the period over which values are valid.
@@ -15,16 +16,19 @@ Main responsibilities
    - Prevents mutation of time values between operations.
 
 2. **Metadata management**:
+
    - TimeFrame-level metadata (`.metadata`).
    - Per-column metadata (`.column_metadata`) that stays in sync with the DataFrame.
 
 3. **Flag management**:
+
    - Register reusable flag systems.
    - Initialise flag columns linked to data columns.
    - Add/remove flags with Polars expressions.
    - Filter TimeFrame based on flag values
 
 4. **Data operations**:
+
    - Aggregation: run aggregation pipelines with support for missing-data criteria and time anchoring.
    - Quality control: apply quality control routines to detect anomalies or enforce validation rules.
    - Infilling: apply infill methods to fill missing values according to defined strategies.
