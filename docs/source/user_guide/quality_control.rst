@@ -71,7 +71,9 @@ Quality control methods
 
     **Additional args:**
         ``compare_to``: The value (or list of values for ``is_in``) to compare against.
+
         ``operator``: The comparison operator string.
+
         ``flag_na``: If ``True``, also flag NaN/null values as failing the check (default: ``False``).
 
     **Example usage:**
@@ -116,8 +118,11 @@ Quality control methods
 
     **Additional args:**
         ``min_value``: Minimum of the range.
+
         ``max_value``: Maximum of the range.
+
         ``closed``: Which sides of the interval are inclusive - ``"both"``, ``"left"``, ``"right"``, or ``"none"`` (default: ``"both"``).
+
         ``within``: Whether to flag values within the range (``True``, default) or outside it (``False``).
 
     **Example usage:**
@@ -149,8 +154,11 @@ Quality control methods
 
     **Additional args:**
         ``min_value``: Start of the time range.
+
         ``max_value``: End of the time range.
+
         ``closed``: Which sides of the interval are inclusive - ``"both"``, ``"left"``, ``"right"``, or ``"none"`` (default: ``"both"``).
+
         ``within``: Whether to flag values within the range (``True``, default) or outside it (``False``).
 
     **Example usage:**
@@ -234,7 +242,9 @@ Quality control methods
 
     **Additional args:**
         ``min_count``: Minimum number of consecutive repeated values required for a flat line (must be at least 2).
+
         ``tolerance``: Optional tolerance for near-equality comparison. When set, consecutive values differing by less than or equal to this amount are considered equal (default: ``None``, exact equality).
+
         ``ignore_value``: Optional value or list of values that are allowed to repeat without being flagged.
 
     **Example usage:**
