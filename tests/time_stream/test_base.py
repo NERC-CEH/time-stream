@@ -1280,6 +1280,41 @@ class TestInfillWithFlagParams:
         expected = pl.Series("flag_col", [0, 1, 0, 1, 0], dtype=pl.Int64)
         assert_series_equal(result.df["flag_col"], expected)
 
+    def test_with_infill_mask_flags_only_filled_rows(self) -> None:
+        """With an infill_mask, only rows where it is True are filled and flagged."""
+        tf = self.setup_tf()
+        mask = pl.DataFrame(
+            {"time": [datetime(2024, 1, i) for i in range(1, 6)], "allowed": [False, True, False, False, False]}
+        )
+        result = tf.infill("linear", "value", infill_mask=mask, flag_params=("flag_col", "FLAG_A"))
+        expected = tf.df.with_columns(
+            pl.Series("value", [1.0, 2.0, 3.0, None, 5.0]), pl.Series("flag_col", [0, 1, 0, 0, 0], dtype=pl.Int64)
+        )
+        assert_frame_equal(result.df, expected)
+
+    @pytest.mark.parametrize(
+        "times,error",
+        [
+            ([datetime(2024, 1, 1, 12), datetime(2024, 1, 2, 12)], ResolutionError),
+            ([datetime(2024, 1, 1), datetime(2024, 1, 1)], DuplicateTimeError),
+        ],
+        ids=["misaligned", "duplicate times"],
+    )
+    def test_infill_mask_time_mismatch_raises(self, times: list[datetime], error: type[Exception]) -> None:
+        """An infill_mask whose times don't fit the TimeFrame's time steps raises."""
+        tf = self.setup_tf()
+        mask = pl.DataFrame({"time": times, "allowed": [True] * len(times)})
+        with pytest.raises(error):
+            tf.infill("linear", "value", infill_mask=mask)
+
+    def test_infill_mask_periodicity_breach_raises(self) -> None:
+        """An infill_mask with more than one time per period raises."""
+        df = pl.DataFrame({"time": [datetime(2024, 1, i, 9) for i in range(1, 4)], "value": [1.0, None, 3.0]})
+        tf = TimeFrame(df=df, time_name="time", resolution=Period.of_hours(1), periodicity=Period.of_days(1))
+        mask = pl.DataFrame({"time": [datetime(2024, 1, 2, 9), datetime(2024, 1, 2, 10)], "allowed": [True, True]})
+        with pytest.raises(PeriodicityError):
+            tf.infill("linear", "value", infill_mask=mask)
+
     def test_with_max_gap_size_flags_only_filled_gaps(self) -> None:
         """With max_gap_size, flags are set only on gaps that were actually filled."""
         df = pl.DataFrame(

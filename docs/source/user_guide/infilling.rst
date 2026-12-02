@@ -341,6 +341,55 @@ Example:
    At 15-minute resolution, ``max_gap_size=2`` = 30 minutes; at daily resolution,
    ``max_gap_size=2`` = 2 days.
 
+Infill mask
+-----------
+
+Use the ``infill_mask`` parameter to limit the infill to specific **time steps you choose**. It is a Polars DataFrame
+of the time column and one Boolean column, ``True`` where infilling is allowed. Its times must match your TimeFrame's
+resolution, offset and periodicity. It works with every infill method.
+
+For example, shortwave radiation is zero at night, so night-time gaps can be filled with ``0`` while daytime gaps are
+left alone.
+
+**Input:**
+
+A 3-hourly radiation series with gaps at 03:00 and 21:00 (night) and 12:00 (day):
+
+.. jupyter-execute::
+    :hide-code:
+
+    from examples import infilling
+
+    infilling.infill_mask_data()
+
+**Code:**
+
+Here night is taken as before 06:00 or after 18:00:
+
+.. literalinclude:: ../examples/infilling.py
+    :language: python
+    :start-after: [start:infill_mask_infill]
+    :end-before: [end:infill_mask_infill]
+    :dedent:
+
+**Output:**
+
+.. jupyter-execute::
+    :hide-code:
+
+    from examples import infilling
+
+    infilling.infill_mask_infill()
+
+The night-time gaps are filled with ``0``, including the one at the end of the series. The 12:00 gap is left null.
+
+.. note::
+
+   Time steps where the mask is null, or that are missing from the mask, are **not** infilled.
+
+   ``max_gap_size`` measures the whole gap, not just the part the mask allows. With ``max_gap_size=4``, a 10-step gap
+   with 3 night-time steps is not infilled.
+
 Flagging infilled values
 ------------------------
 

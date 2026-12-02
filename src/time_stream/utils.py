@@ -23,6 +23,8 @@ from time_stream.exceptions import (
 )
 from time_stream.types import ClosedInterval, DuplicateOption, TimeAnchor
 
+GAP_SIZE_COLUMN = "__GAP_SIZE__"
+
 
 @dataclass(frozen=True)
 class TimeWindow:
@@ -364,7 +366,7 @@ def gap_size_count(df: pl.DataFrame, column: str) -> pl.DataFrame:
             pl.when(null_mask)
             .then(pl.len().over((null_mask != null_mask.shift(1, fill_value=False)).cum_sum()))
             .otherwise(0)
-            .alias("gap_size")
+            .alias(GAP_SIZE_COLUMN)
         ]
     )
     return df

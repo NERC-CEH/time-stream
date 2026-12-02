@@ -988,6 +988,7 @@ class TimeFrame:
         max_gap_size: int | None = None,
         observation_interval: tuple[datetime, datetime | None] | None = None,
         flag_params: tuple[str, str | int] | None = None,
+        infill_mask: pl.DataFrame | None = None,
         **kwargs,
     ) -> TimeFrame:
         """Apply an infilling method to a column in the TimeFrame to fill in missing data.
@@ -1002,6 +1003,10 @@ class TimeFrame:
             flag_params: Tuple of (flag column name [str], flag value [str | int].
                             If provided, add given flag value to the flag column on rows that were infilled.
                             If not provided, no flags added.
+            infill_mask: Optional DataFrame of the time column and one Boolean column, True where infilling is
+                allowed. Its times must match this TimeFrame's resolution, offset and periodicity. Time steps that
+                are null or missing from it are not filled. ``max_gap_size`` still measures the whole gap, not just
+                the part the mask allows.
             **kwargs: Parameters specific to the infill method.
 
         Returns:
@@ -1009,10 +1014,24 @@ class TimeFrame:
             more rows than this TimeFrame. Values added by padding are null in all other columns.
 
         Raises:
-            PeriodicityError: If the TimeFrame is irregular, as it has no time steps to define a gap.
+            PeriodicityError: If the TimeFrame is irregular, as it has no time steps to define a gap, or the
+                ``infill_mask`` times do not conform to its periodicity.
+            ResolutionError: If the ``infill_mask`` times are not aligned to the resolution and offset.
+            DuplicateTimeError: If the ``infill_mask`` has duplicate times.
         """
         if self.periodicity is None:
             raise PeriodicityError("Cannot infill irregular data, as it has no expected time steps to define a gap.")
+
+        if infill_mask is not None:
+            # Run through a TimeFrame init to validate the infill mask has the same time properties as this TimeFrame
+            infill_mask = TimeFrame(
+                infill_mask,
+                self.time_name,
+                resolution=self.resolution,
+                offset=self.offset,
+                periodicity=self.periodicity,
+                time_anchor=self.time_anchor,
+            ).df
 
         # Infilling fills in missing time steps, so work from a padded TimeFrame
         tf_padded = self if self.df.is_empty() else self.pad()
@@ -1020,7 +1039,13 @@ class TimeFrame:
         # Get the infill method instance and run the apply method
         infill_instance = InfillMethod.get(infill_method, **kwargs)
         infill_result = infill_instance.apply(
-            tf_padded.df, self.time_name, self.periodicity, column_name, observation_interval, max_gap_size
+            tf_padded.df,
+            self.time_name,
+            self.periodicity,
+            column_name,
+            observation_interval,
+            max_gap_size,
+            infill_mask,
         )
 
         # Update the dataframe with the infilled data

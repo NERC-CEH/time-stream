@@ -1,4 +1,4 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from unittest.mock import Mock, patch
 
@@ -12,6 +12,7 @@ from time_stream.base import TimeFrame
 from time_stream.exceptions import (
     ColumnNotFoundError,
     ColumnTypeError,
+    DuplicateTimeError,
     InfillError,
     InfillInsufficientValuesError,
     PeriodicityError,
@@ -557,6 +558,134 @@ class TestFixedValue:
         df = self.setup_df(values, dtype)
         with pytest.raises(InfillError, match="cannot be represented"):
             FixedValue(value).apply(df, TIME_COLUMN, PERIODICITY, "values")
+
+
+class TestInfillMask:
+    """Tests for restricting infill with an infill_mask."""
+
+    @staticmethod
+    def setup_df(values: list, days: list[int] | None = None) -> pl.DataFrame:
+        """Build a daily DataFrame, on the given days of January 2025 or consecutive days from the 1st."""
+        days = days or list(range(1, len(values) + 1))
+        return pl.DataFrame({TIME_COLUMN: [datetime(2025, 1, d) for d in days], "values": values})
+
+    @staticmethod
+    def setup_mask(allowed: list, days: list[int] | None = None) -> pl.DataFrame:
+        """Build a daily infill mask, on the given days of January 2025 or consecutive days from the 1st."""
+        days = days or list(range(1, len(allowed) + 1))
+        return pl.DataFrame(
+            {TIME_COLUMN: [datetime(2025, 1, d) for d in days], "allowed": pl.Series(allowed, dtype=pl.Boolean)}
+        )
+
+    @pytest.mark.parametrize(
+        "allowed,expected",
+        [
+            ([False, True, False, None, False], [1.0, 0.0, None, None, 5.0]),
+            ([True, True, True, True, True], [1.0, 0.0, 0.0, 0.0, 5.0]),
+            ([False, False, True, True, False], [1.0, None, 0.0, 0.0, 5.0]),
+        ],
+        ids=["true only", "all true", "part of a gap"],
+    )
+    def test_only_masked_rows_filled(self, allowed: list, expected: list) -> None:
+        """Test that only rows where the mask is True are filled; False and null rows stay null."""
+        df = self.setup_df([1.0, None, None, None, 5.0])
+        result = FixedValue(0).apply(df, TIME_COLUMN, PERIODICITY, "values", infill_mask=self.setup_mask(allowed))
+        assert_frame_equal(result, self.setup_df(expected), check_column_order=False)
+
+    def test_fills_padded_time_steps(self) -> None:
+        """Test that missing time steps are filled where the mask is True."""
+        df = self.setup_df([1.0, 2.0, 5.0], days=[1, 2, 5])
+        mask = self.setup_mask([False, False, True, False, False])
+        result = FixedValue(0).apply(df, TIME_COLUMN, PERIODICITY, "values", infill_mask=mask)
+        assert_frame_equal(result, self.setup_df([1.0, 2.0, 0.0, None, 5.0]), check_column_order=False)
+
+    def test_uncovered_time_steps_not_filled(self) -> None:
+        """Test that time steps missing from the mask are not filled."""
+        df = self.setup_df([1.0, None, None, None, 5.0])
+        mask = self.setup_mask([True, True], days=[2, 3])
+        result = FixedValue(0).apply(df, TIME_COLUMN, PERIODICITY, "values", infill_mask=mask)
+        assert_frame_equal(result, self.setup_df([1.0, 0.0, 0.0, None, 5.0]), check_column_order=False)
+
+    @pytest.mark.parametrize(
+        "values,allowed,max_gap_size,observation_interval,expected",
+        [
+            (
+                [1.0, None, None, None, 5.0],
+                [False, True, False, False, False],
+                2,
+                None,
+                [1.0, None, None, None, 5.0],
+            ),
+            (
+                [1.0, None, 3.0, None, 5.0],
+                [True, True, True, True, True],
+                None,
+                datetime(2025, 1, 3),
+                [1.0, None, 3.0, 0.0, 5.0],
+            ),
+        ],
+        ids=["max gap size measures the whole gap", "observation interval"],
+    )
+    def test_with_constraints(
+        self,
+        values: list,
+        allowed: list,
+        max_gap_size: int | None,
+        observation_interval: datetime | None,
+        expected: list,
+    ) -> None:
+        """Test that the mask combines with max_gap_size and observation_interval."""
+        result = FixedValue(0).apply(
+            self.setup_df(values),
+            TIME_COLUMN,
+            PERIODICITY,
+            "values",
+            observation_interval,
+            max_gap_size,
+            infill_mask=self.setup_mask(allowed),
+        )
+        assert_frame_equal(result, self.setup_df(expected), check_column_order=False)
+
+    def test_with_linear(self) -> None:
+        """Test that the mask works with an interpolation method."""
+        df = self.setup_df([1.0, None, None, None, 5.0])
+        mask = self.setup_mask([False, True, False, True, False])
+        result = LinearInterpolation().apply(df, TIME_COLUMN, PERIODICITY, "values", infill_mask=mask)
+        assert_frame_equal(result, self.setup_df([1.0, 2.0, None, 4.0, 5.0]), check_column_order=False)
+
+    @patch.object(FixedValue, "_fill")
+    def test_all_false_returns_original(self, mock_fill: Mock) -> None:
+        """Test that nothing is filled, and the original data returned, when the mask is all False."""
+        df = self.setup_df([1.0, None, 3.0])
+        mask = self.setup_mask([False, False, False])
+        result = FixedValue(0).apply(df, TIME_COLUMN, PERIODICITY, "values", infill_mask=mask)
+        mock_fill.assert_not_called()
+        assert_frame_equal(result, df)
+
+    @pytest.mark.parametrize(
+        "mask,error",
+        [
+            (pl.DataFrame({TIME_COLUMN: [datetime(2025, 1, 1)], "allowed": [1]}), ColumnTypeError),
+            (pl.DataFrame({TIME_COLUMN: [datetime(2025, 1, 1)]}), ValueError),
+            (pl.DataFrame({TIME_COLUMN: [datetime(2025, 1, 1)], "a": [True], "b": [True]}), ValueError),
+            (pl.DataFrame({"other_time": [datetime(2025, 1, 1)], "allowed": [True]}), ColumnNotFoundError),
+            (pl.DataFrame({TIME_COLUMN: [date(2025, 1, 1)], "allowed": [True]}), ColumnTypeError),
+            (pl.DataFrame({TIME_COLUMN: [datetime(2025, 1, 2)] * 2, "allowed": [True, False]}), DuplicateTimeError),
+        ],
+        ids=[
+            "not boolean",
+            "no mask column",
+            "several mask columns",
+            "no time column",
+            "time column type differs",
+            "duplicate times",
+        ],
+    )
+    def test_invalid_mask_raises(self, mask: pl.DataFrame, error: type[Exception]) -> None:
+        """Test that an invalid infill mask raises an error."""
+        df = self.setup_df([1.0, None, 3.0])
+        with pytest.raises(error):
+            FixedValue(0).apply(df, TIME_COLUMN, PERIODICITY, "values", infill_mask=mask)
 
 
 class TestApply:
