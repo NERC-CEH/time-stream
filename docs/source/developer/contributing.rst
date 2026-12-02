@@ -14,6 +14,7 @@ Ways to contribute
 - Reporting bugs
 - Suggesting new features
 - Contributing to the codebase
+
   - Improving documentation
   - Adding unit tests
   - Fixing bugs or implementing new functionality

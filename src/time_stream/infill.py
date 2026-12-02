@@ -25,10 +25,16 @@ import polars as pl
 from isoperiod import Period
 from scipy.interpolate import Akima1DInterpolator, PchipInterpolator, make_interp_spline
 
-from time_stream.exceptions import InfillError, InfillInsufficientValuesError, PeriodicityError
+from time_stream.exceptions import (
+    ColumnTypeError,
+    InfillError,
+    InfillInsufficientValuesError,
+    PeriodicityError,
+)
 from time_stream.operation import Operation
 from time_stream.types import WindowSide
 from time_stream.utils import (
+    GAP_SIZE_COLUMN,
     check_columns_in_dataframe,
     check_literal_value,
     gap_size_count,
@@ -38,6 +44,8 @@ from time_stream.utils import (
 )
 
 logger = logging.getLogger(__name__)
+
+INFILL_MASK_COLUMN = "__INFILL_MASK__"
 
 
 @dataclass(frozen=True)
@@ -51,6 +59,8 @@ class InfillCtx:
 
 class InfillMethod(Operation, ABC):
     """Base class for infill methods."""
+
+    fills_series_ends: bool = False
 
     def _infilled_column_name(self, infill_column: str) -> str:
         """Return the name of the infilled column."""
@@ -78,6 +88,7 @@ class InfillMethod(Operation, ABC):
         infill_column: str,
         observation_interval: datetime | tuple[datetime, datetime | None] | None = None,
         max_gap_size: int | None = None,
+        infill_mask: pl.DataFrame | None = None,
     ) -> pl.DataFrame:
         """Apply the infill method to the time series data.
 
@@ -89,7 +100,9 @@ class InfillMethod(Operation, ABC):
             observation_interval: Optional time interval to limit the infilling to. Datetimes must match the time
                 column: without a time zone if it has none, or in UTC if it is in UTC.
             max_gap_size: The maximum size of consecutive null gaps that should be filled. Any gap larger than this
-                          will not be infilled and will remain as null.
+                will not be infilled and will remain as null.
+            infill_mask: Optional DataFrame of the time column and one Boolean column, True where infilling is
+                allowed. Time steps that are null or missing from it are not filled.
         Returns:
             The infilled time series
 
@@ -99,7 +112,7 @@ class InfillMethod(Operation, ABC):
         if periodicity is None:
             raise PeriodicityError("Infill needs a periodicity, but the data is irregular.")
         ctx = InfillCtx(df, time_name, periodicity)
-        pipeline = InfillMethodPipeline(self, ctx, infill_column, observation_interval, max_gap_size)
+        pipeline = InfillMethodPipeline(self, ctx, infill_column, observation_interval, max_gap_size, infill_mask)
         return pipeline.execute()
 
 
@@ -113,12 +126,14 @@ class InfillMethodPipeline:
         column: str,
         observation_interval: datetime | tuple[datetime, datetime | None] | None = None,
         max_gap_size: int | None = None,
+        infill_mask: pl.DataFrame | None = None,
     ):
         self.infill_method = infill_method
         self.ctx = ctx
         self.column = column
         self.observation_interval = observation_interval
         self.max_gap_size = max_gap_size
+        self.infill_mask = infill_mask
 
     def execute(self) -> pl.DataFrame:
         """Execute the infill pipeline"""
@@ -127,14 +142,19 @@ class InfillMethodPipeline:
         # We need to make sure the data is padded so that missing time steps are filled with nulls
         df = pad_time(self.ctx.df, self.ctx.time_name, self.ctx.periodicity)
 
+        # Join the infill mask after padding, so it covers the missing time steps too
+        if self.infill_mask is not None:
+            mask_column = next(c for c in self.infill_mask.columns if c != self.ctx.time_name)
+            df = join_column_on_time(df, self.infill_mask, mask_column, self.ctx.time_name, INFILL_MASK_COLUMN)
+
         # Calculate sizes of each gap in the time series
         df = gap_size_count(df, self.column)
 
         # Create a mask determining which values get infilled
-        infill_mask = self._infill_mask()
+        rows_to_infill = self._rows_to_infill()
 
         # Check if there is actually anything to infill
-        if df.filter(infill_mask).is_empty():
+        if df.filter(rows_to_infill).is_empty():
             # If not, return the original data
             return self.ctx.df
 
@@ -142,15 +162,16 @@ class InfillMethodPipeline:
         df_infilled = self.infill_method._fill(df, self.column, self.ctx)
         infilled_column = self.infill_method._infilled_column_name(self.column)
 
-        # Limit the infilled data to where the infill mask is True
+        # Limit the infilled data to where the rows_to_infill mask is True
         df_infilled = df_infilled.with_columns(
-            pl.when(infill_mask).then(pl.col(infilled_column)).otherwise(pl.col(self.column)).alias(infilled_column)
+            pl.when(rows_to_infill).then(pl.col(infilled_column)).otherwise(pl.col(self.column)).alias(infilled_column)
         )
 
         # Do some tidying up of columns, leaving only the original column names
+        temporary_columns = [infilled_column, GAP_SIZE_COLUMN, INFILL_MASK_COLUMN]
         df_infilled = df_infilled.with_columns(
             pl.col(infilled_column).alias(self.column)  # Rename the infilled column back to the original name
-        ).drop([infilled_column, "gap_size"], strict=False)  # Drop the temporary processing columns
+        ).drop(temporary_columns, strict=False)
 
         return df_infilled
 
@@ -161,26 +182,50 @@ class InfillMethodPipeline:
         if self.max_gap_size is not None and self.max_gap_size < 0:
             raise ValueError(f"'max_gap_size' must be a non-negative integer. Got: {self.max_gap_size}")
         check_columns_in_dataframe(self.ctx.df, [self.column, self.ctx.time_name])
+        if self.infill_mask is not None:
+            self._validate_infill_mask(self.infill_mask)
 
-    def _infill_mask(self) -> pl.Expr:
+    def _validate_infill_mask(self, infill_mask: pl.DataFrame) -> None:
+        """Check the infill mask is the time column and one Boolean column, with unique times.
+
+        Args:
+            infill_mask: The infill mask to check.
+        """
+        time_name = self.ctx.time_name
+        check_columns_in_dataframe(infill_mask, time_name)
+
+        mask_columns = [c for c in infill_mask.columns if c != time_name]
+        if len(mask_columns) != 1:
+            raise ValueError(
+                f"'infill_mask' must have the time column '{time_name}' and one Boolean column. "
+                f"Got: {infill_mask.columns}"
+            )
+
+        dtype = infill_mask.schema[mask_columns[0]]
+        if dtype != pl.Boolean:
+            raise ColumnTypeError(f"'infill_mask' column '{mask_columns[0]}' must be Boolean. Got: {dtype}")
+
+    def _rows_to_infill(self) -> pl.Expr:
         """Create a mask for determining which values in a time series to infill.
 
         Take into account:
         - Observation interval - constraining the time series to a specific datetime range
         - Maximum gap size - constraining the infilling to gaps of a maximum size
-        - Start and end gaps - constraining so nulls at the beginning and end of the series remain null.
+        - Start and end gaps - nulls at the beginning and end of the series remain null, unless the infill method
+          fills series ends.
+        - Infill mask - constraining the infilling to time steps where the user's mask is True.
 
         Returns:
             Polars expression that can be used to determine which values to infill (True) or not (False)
         """
         # Base assumption is that any gap can be infilled
-        filter_expr = pl.col("gap_size") > 0
+        filter_expr = pl.col(GAP_SIZE_COLUMN) > 0
 
         # Check for any gaps
         if self.max_gap_size is not None:
             # If constrained, change the filter to check if there is any missing data with: 0 < gap <= max_gap_size.
             # A max_gap_size of 0 therefore matches nothing, leaving every gap unfilled.
-            filter_expr = pl.col("gap_size").is_between(0, self.max_gap_size, closed="right")
+            filter_expr = pl.col(GAP_SIZE_COLUMN).is_between(0, self.max_gap_size, closed="right")
 
         # Apply observation interval constraint
         if self.observation_interval:
@@ -188,13 +233,18 @@ class InfillMethodPipeline:
             time_dtype = self.ctx.df.schema[self.ctx.time_name]
             filter_expr = filter_expr & get_date_filter(self.ctx.time_name, self.observation_interval, time_dtype)
 
-        # Make a mask to ensure that Nulls at the beginning and end of the series remain null.
-        not_null_mask = pl.col(self.column).is_not_null()
-        row_idx = pl.arange(0, pl.len())
-        filter_expr = filter_expr & row_idx.is_between(
-            (row_idx.filter(not_null_mask).min()),  # first True
-            (row_idx.filter(not_null_mask).max()),  # last True
-        )
+        # Apply the user's infill mask
+        if self.infill_mask is not None:
+            filter_expr = filter_expr & pl.col(INFILL_MASK_COLUMN).fill_null(False)
+
+        if not self.infill_method.fills_series_ends:
+            # Make a mask to ensure that Nulls at the beginning and end of the series remain null.
+            not_null_mask = pl.col(self.column).is_not_null()
+            row_idx = pl.arange(0, pl.len())
+            filter_expr = filter_expr & row_idx.is_between(
+                (row_idx.filter(not_null_mask).min()),  # first True
+                (row_idx.filter(not_null_mask).max()),  # last True
+            )
 
         return filter_expr
 
@@ -381,6 +431,55 @@ class PchipInterpolation(ScipyInterpolation):
     def _create_interpolator(self, x_valid: np.ndarray, y_valid: np.ndarray) -> Any:
         """Create scipy PCHIP interpolator."""
         return PchipInterpolator(x_valid, y_valid, **self.scipy_kwargs)
+
+
+@InfillMethod.register
+class FixedValue(InfillMethod):
+    """Infills missing values with a fixed value.
+
+    Unlike the interpolation methods, it needs no surrounding data, so nulls at the start and end of the series are
+    filled too.
+    """
+
+    name = "fixed_value"
+    fills_series_ends = True
+
+    def __init__(self, value: int | float):
+        """Initialize the fixed value infill method.
+
+        Args:
+            value: The value to fill missing values with.
+        """
+        self.value = value
+
+    def _fill(self, df: pl.DataFrame, infill_column: str, ctx: InfillCtx) -> pl.DataFrame:
+        """Fill missing values with the fixed value, keeping the column's dtype.
+
+        Args:
+            df: The DataFrame to infill.
+            infill_column: The column to infill.
+            ctx: The infill context.
+
+        Returns:
+            pl.DataFrame with infilled values.
+
+        Raises:
+            InfillError: If the value cannot be represented in the column's dtype.
+        """
+        dtype = df.schema[infill_column]
+
+        # Check the fill value is compatible with the column's datatype.
+        fill_value = pl.Series([self.value]).cast(dtype, strict=False).item()
+        if fill_value is None or (not dtype.is_float() and fill_value != self.value):
+            raise InfillError(
+                f"Fixed value {self.value!r} cannot be represented in column '{infill_column}' of type {dtype}."
+            )
+
+        return df.with_columns(
+            pl.col(infill_column)
+            .fill_null(pl.lit(fill_value, dtype=dtype))
+            .alias(self._infilled_column_name(infill_column))
+        )
 
 
 class AltDataInfill(InfillMethod, ABC):

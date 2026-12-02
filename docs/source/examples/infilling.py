@@ -239,6 +239,36 @@ def missing_rows_infill() -> None:
     print(tf_infill.df)
 
 
+def _radiation_frame() -> ts.TimeFrame:
+    """A 3-hourly radiation series over one day, with a gap at night, one in the day and one at the end."""
+    df = pl.DataFrame(
+        {
+            "time": [datetime(2024, 6, 1, hour) for hour in range(0, 24, 3)],
+            "radiation": [0.0, None, 120.0, 480.0, None, 510.0, 90.0, None],
+        }
+    )
+    return ts.TimeFrame(df, "time", resolution="PT3H", periodicity="PT3H")
+
+
+def infill_mask_data() -> None:
+    """A 3-hourly radiation series with nulls at 03:00, 12:00 and 21:00."""
+    # [start:infill_mask_data]
+    print(_radiation_frame().df)
+    # [end:infill_mask_data]
+
+
+def infill_mask_infill() -> None:
+    """Fill night-time gaps with zero, using a Boolean mask of night-time steps."""
+    tf = _radiation_frame()
+    # [start:infill_mask_infill]
+    hour = pl.col("time").dt.hour()
+    is_night = tf.df.select("time", ((hour < 6) | (hour > 18)).alias("is_night"))
+
+    tf_infill = tf.infill("fixed_value", "radiation", value=0, infill_mask=is_night)
+    # [end:infill_mask_infill]
+    print(tf_infill.df)
+
+
 def all_infills() -> None:
     """Every interpolation method over one gappy series, side by side."""
     # [start:all_infills]
