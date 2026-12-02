@@ -264,14 +264,16 @@ class TimeRangeCheck(RangeCheck):
     """Flag rows where the primary time column of the time series fall within an acceptable range.
 
     This can either be used with min / max values of:
-        - datetime.time : Useful for scenarios where there are consistent errors at a certain time of day,
-                          e.g., during an automated sensor calibration time.
-        - datetime.date : Useful for scenarios where a specific date range is known to be bad,
-                              e.g., during a time of sensor errors not picked up elsewhere.
-        - datetime.datetime : As above, but where there you need to add a time to the date range as well.
 
-    Note: This is equivalent to using `RangeCheck` with `check_column = ts.time_name`. However, adding this as a
-          convenience method as it may not be obvious that the `RangeCheck` can be used for this purpose.
+    - ``datetime.time``: Useful for scenarios where there are consistent errors at a certain time of day,
+      e.g., during an automated sensor calibration time.
+    - ``datetime.date``: Useful for scenarios where a specific date range is known to be bad,
+      e.g., during a time of sensor errors not picked up elsewhere.
+    - ``datetime.datetime``: As above, but where you need to add a time to the date range as well.
+
+    Note:
+        This is equivalent to using ``RangeCheck`` with ``check_column = ts.time_name``. However, adding this as a
+        convenience method as it may not be obvious that the ``RangeCheck`` can be used for this purpose.
     """
 
     name = "time_range"
