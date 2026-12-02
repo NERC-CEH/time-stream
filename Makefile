@@ -26,7 +26,7 @@ qa:  ## Format, lint, type check, and test
 	uv run pyright
 	$(MAKE) testall; status=$$?; $(MAKE) clean-venvs; exit $$status
 
-testall:  ## Run tests for all supported Python versions and the oldest supported Polars
+testall: clean-venvs  ## Run tests for all supported Python versions and the oldest supported Polars
 	@echo "==> Testing on Python 3.12"
 	UV_PROJECT_ENVIRONMENT=.venv-py3.12 uv run --python=3.12 pytest
 	@echo "==> Testing on Python 3.13"

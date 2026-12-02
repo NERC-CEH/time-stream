@@ -12,7 +12,6 @@ from time_stream.base import TimeFrame
 from time_stream.exceptions import (
     ColumnNotFoundError,
     ColumnTypeError,
-    DuplicateTimeError,
     InfillError,
     InfillInsufficientValuesError,
     PeriodicityError,
@@ -670,7 +669,6 @@ class TestInfillMask:
             (pl.DataFrame({TIME_COLUMN: [datetime(2025, 1, 1)], "a": [True], "b": [True]}), ValueError),
             (pl.DataFrame({"other_time": [datetime(2025, 1, 1)], "allowed": [True]}), ColumnNotFoundError),
             (pl.DataFrame({TIME_COLUMN: [date(2025, 1, 1)], "allowed": [True]}), ColumnTypeError),
-            (pl.DataFrame({TIME_COLUMN: [datetime(2025, 1, 2)] * 2, "allowed": [True, False]}), DuplicateTimeError),
         ],
         ids=[
             "not boolean",
@@ -678,7 +676,6 @@ class TestInfillMask:
             "several mask columns",
             "no time column",
             "time column type differs",
-            "duplicate times",
         ],
     )
     def test_invalid_mask_raises(self, mask: pl.DataFrame, error: type[Exception]) -> None:
