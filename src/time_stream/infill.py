@@ -151,10 +151,10 @@ class InfillMethodPipeline:
         df = gap_size_count(df, self.column)
 
         # Create a mask determining which values get infilled
-        infill_mask = self._infill_mask()
+        rows_to_infill = self._rows_to_infill()
 
         # Check if there is actually anything to infill
-        if df.filter(infill_mask).is_empty():
+        if df.filter(rows_to_infill).is_empty():
             # If not, return the original data
             return self.ctx.df
 
@@ -162,9 +162,9 @@ class InfillMethodPipeline:
         df_infilled = self.infill_method._fill(df, self.column, self.ctx)
         infilled_column = self.infill_method._infilled_column_name(self.column)
 
-        # Limit the infilled data to where the infill mask is True
+        # Limit the infilled data to where the rows_to_infill mask is True
         df_infilled = df_infilled.with_columns(
-            pl.when(infill_mask).then(pl.col(infilled_column)).otherwise(pl.col(self.column)).alias(infilled_column)
+            pl.when(rows_to_infill).then(pl.col(infilled_column)).otherwise(pl.col(self.column)).alias(infilled_column)
         )
 
         # Do some tidying up of columns, leaving only the original column names
@@ -205,7 +205,7 @@ class InfillMethodPipeline:
         if dtype != pl.Boolean:
             raise ColumnTypeError(f"'infill_mask' column '{mask_columns[0]}' must be Boolean. Got: {dtype}")
 
-    def _infill_mask(self) -> pl.Expr:
+    def _rows_to_infill(self) -> pl.Expr:
         """Create a mask for determining which values in a time series to infill.
 
         Take into account:

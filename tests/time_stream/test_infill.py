@@ -165,7 +165,7 @@ class TestInfillMethodPipeline:
         pipeline = InfillMethodPipeline(infill_method, ctx, "values", observation_interval, max_gap_size)
 
         # Get the mask
-        mask = pipeline._infill_mask()
+        mask = pipeline._rows_to_infill()
 
         # Apply the mask
         df = gap_size_count(df, "values")
@@ -189,7 +189,7 @@ class TestInfillMethodPipeline:
         ctx = InfillCtx(df, "timestamp", Mock())
         pipeline = InfillMethodPipeline(Mock(fills_series_ends=True), ctx, "values")
 
-        mask = pipeline._infill_mask()
+        mask = pipeline._rows_to_infill()
 
         df = gap_size_count(df, "values")
         result = not df.filter(mask).is_empty()
