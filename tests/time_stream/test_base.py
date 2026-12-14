@@ -1280,6 +1280,41 @@ class TestInfillWithFlagParams:
         expected = pl.Series("flag_col", [0, 1, 0, 1, 0], dtype=pl.Int64)
         assert_series_equal(result.df["flag_col"], expected)
 
+    def test_with_infill_mask_flags_only_filled_rows(self) -> None:
+        """With an infill_mask, only rows where it is True are filled and flagged."""
+        tf = self.setup_tf()
+        mask = pl.DataFrame(
+            {"time": [datetime(2024, 1, i) for i in range(1, 6)], "allowed": [False, True, False, False, False]}
+        )
+        result = tf.infill("linear", "value", infill_mask=mask, flag_params=("flag_col", "FLAG_A"))
+        expected = tf.df.with_columns(
+            pl.Series("value", [1.0, 2.0, 3.0, None, 5.0]), pl.Series("flag_col", [0, 1, 0, 0, 0], dtype=pl.Int64)
+        )
+        assert_frame_equal(result.df, expected)
+
+    @pytest.mark.parametrize(
+        "times,error",
+        [
+            ([datetime(2024, 1, 1, 12), datetime(2024, 1, 2, 12)], ResolutionError),
+            ([datetime(2024, 1, 1), datetime(2024, 1, 1)], DuplicateTimeError),
+        ],
+        ids=["misaligned", "duplicate times"],
+    )
+    def test_infill_mask_time_mismatch_raises(self, times: list[datetime], error: type[Exception]) -> None:
+        """An infill_mask whose times don't fit the TimeFrame's time steps raises."""
+        tf = self.setup_tf()
+        mask = pl.DataFrame({"time": times, "allowed": [True] * len(times)})
+        with pytest.raises(error):
+            tf.infill("linear", "value", infill_mask=mask)
+
+    def test_infill_mask_periodicity_breach_raises(self) -> None:
+        """An infill_mask with more than one time per period raises."""
+        df = pl.DataFrame({"time": [datetime(2024, 1, i, 9) for i in range(1, 4)], "value": [1.0, None, 3.0]})
+        tf = TimeFrame(df=df, time_name="time", resolution=Period.of_hours(1), periodicity=Period.of_days(1))
+        mask = pl.DataFrame({"time": [datetime(2024, 1, 2, 9), datetime(2024, 1, 2, 10)], "allowed": [True, True]})
+        with pytest.raises(PeriodicityError):
+            tf.infill("linear", "value", infill_mask=mask)
+
     def test_with_max_gap_size_flags_only_filled_gaps(self) -> None:
         """With max_gap_size, flags are set only on gaps that were actually filled."""
         df = pl.DataFrame(
@@ -1573,6 +1608,33 @@ class TestCopy:
         copied = tf.copy()
         copied.column_metadata.update({"value": {"units": "ft"}})
         assert tf.column_metadata["value"] == {"units": "m"}
+
+    def test_flag_systems_shared(self) -> None:
+        """The copy shares the original's flag system classes but has its own flag columns."""
+        tf = self.setup_tf()
+        copied = tf.copy()
+        assert copied.get_flag_system("qc") is tf.get_flag_system("qc")
+        assert copied.get_flag_column("flags") is not tf.get_flag_column("flags")
+
+    @pytest.mark.parametrize("change_copy", [True, False], ids=["change copy", "change original"])
+    def test_flag_changes_independent(self, change_copy: bool) -> None:
+        """New flag systems, flag columns, added flags and decoding on one frame don't affect the other."""
+        tf = self.setup_tf()
+        copied = tf.copy()
+        changed, unchanged = (copied, tf) if change_copy else (tf, copied)
+        expected_df = unchanged.df.clone()
+
+        changed.with_flag_system("extra", ["X", "Y"], flag_type="categorical").with_flag_column(
+            "extra_flags", "extra"
+        ).add_flag("extra_flags", "X").add_flag("flags", "FLAG_A").decode_flag_column("flags")
+        changed._flag_manager.register_flag_system("in_place", {"Z": 1})
+        changed._flag_manager.register_flag_column("value", "in_place")
+        changed._flag_manager.flag_columns["flags"].is_decoded = True
+
+        assert list(unchanged.flag_systems) == ["qc"]
+        assert list(unchanged.flag_columns) == ["flags"]
+        assert unchanged.get_flag_column("flags").is_decoded is False
+        assert_frame_equal(unchanged.df, expected_df)
 
     def test_does_not_revalidate(self) -> None:
         """copy() does not re-run time validation, since the original TimeFrame is already valid."""

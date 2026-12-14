@@ -1,4 +1,4 @@
-.PHONY: help install-hooks type-check type-check-watch ruff qa testall test pdb coverage docs-serve docs-build build bump-patch bump-minor bump-major release clean clean-build clean-pyc clean-test
+.PHONY: help install-hooks type-check type-check-watch ruff qa testall test pdb coverage docs-serve docs-build build bump-patch bump-minor bump-major release clean clean-build clean-pyc clean-test clean-venvs
 
 
 MIN_POLARS := $(shell sed -n 's/^ *"polars>=\([^"]*\)",/\1/p' pyproject.toml)
@@ -24,13 +24,13 @@ qa:  ## Format, lint, type check, and test
 	uv run ruff check . --fix
 	uv run ruff check --select I --fix .
 	uv run pyright
-	$(MAKE) testall
+	$(MAKE) testall; status=$$?; $(MAKE) clean-venvs; exit $$status
 
-testall:  ## Run tests for all supported Python versions and the oldest supported Polars
+testall: clean-venvs  ## Run tests for all supported Python versions and the oldest supported Polars
 	@echo "==> Testing on Python 3.12"
-	uv run --python=3.12 pytest
+	UV_PROJECT_ENVIRONMENT=.venv-py3.12 uv run --python=3.12 pytest
 	@echo "==> Testing on Python 3.13"
-	uv run --python=3.13 pytest
+	UV_PROJECT_ENVIRONMENT=.venv-py3.13 uv run --python=3.13 pytest
 	@echo "==> Testing on the oldest supported Polars ($(MIN_POLARS))"
 	uv run --with "polars==$(MIN_POLARS)" pytest
 
@@ -65,7 +65,7 @@ bump-major:  ## Bump major version (x.0.0), commit, and create CHANGELOG stub
 release:  ## Tag and push, then create a GitHub release
 	uv run scripts/release.py
 
-clean: clean-build clean-pyc clean-test clean-docs  ## Remove all build, test, and Python artifacts
+clean: clean-build clean-pyc clean-test clean-docs clean-venvs  ## Remove all build, test, and Python artifacts
 
 clean-build:  ## Remove build artifacts
 	rm -fr build/ dist/ .eggs/
@@ -83,6 +83,9 @@ clean-test:  ## Remove test and coverage artifacts
 	find . -name '.coverage.*' -exec rm -f {} +
 	rm -fr htmlcov/ .pytest_cache
 	find . -name '.benchmarks' -exec rm -fr {} +
+
+clean-venvs:  ## Remove the per-version test environments made by testall
+	rm -rf .venv-py*/
 
 clean-docs: ## Remove old docs builds
 	rm -rf docs/_build
