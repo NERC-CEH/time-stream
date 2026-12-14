@@ -5,7 +5,7 @@ from datetime import date, datetime
 import polars as pl
 
 import time_stream as ts
-from examples.helpers import DATA, gaugings
+from examples.helpers import DATA, flow_15min, gaugings
 
 
 def _weather() -> pl.DataFrame:
@@ -17,6 +17,12 @@ def _weather() -> pl.DataFrame:
 def _daily_flow() -> pl.DataFrame:
     """Gauged daily flow, 1968 to 2025, from the UK National River Flow Archive: station 39027, Pang at Pangbourne."""
     return pl.read_parquet(DATA / "39027_gdf.parquet")
+
+
+def _annual_maxima() -> pl.DataFrame:
+    """The highest daily flow of each year at Pang at Pangbourne, on the day it occurred."""
+    df = _daily_flow().drop_nulls("flow").with_columns(year=pl.col("time").dt.year())
+    return df.sort("flow", descending=True).unique("year", keep="first").sort("time").drop("year")
 
 
 def _flow_timeframe() -> ts.TimeFrame:
@@ -123,12 +129,45 @@ def rolling_mean_plot() -> None:
     # [end:rolling_mean_plot]
 
 
+def step_plot() -> None:
+    """One month of daily temperature, drawn as steps across each day."""
+    tf = _timeframe()
+    # [start:step_plot]
+    tf.plot("temperature", start=datetime(2025, 3, 1), end=datetime(2025, 3, 31))
+    # [end:step_plot]
+
+
+def line_plot() -> None:
+    """One week of instantaneous 15-minute river flow, drawn as a line."""
+    df = flow_15min()
+    # [start:line_plot]
+    tf = ts.TimeFrame(df, "time", resolution="PT15M", time_anchor="point")
+    tf.plot("flow", start=datetime(2017, 12, 25), end=datetime(2017, 12, 31, 23, 45))
+    # [end:line_plot]
+
+
+def sparse_plot() -> None:
+    """The annual maximum daily flow, drawn as points."""
+    df = _annual_maxima()
+    # [start:sparse_plot]
+    tf = ts.TimeFrame(df, "time", resolution="P1D", periodicity="P1Y")
+    tf.plot("flow")
+    # [end:sparse_plot]
+
+
+def bar_plot() -> None:
+    """One month of daily precipitation, drawn as bars."""
+    tf = _timeframe()
+    # [start:bar_plot]
+    tf.plot("precipitation", start=datetime(2023, 3, 1), end=datetime(2023, 3, 31), plot_style="bar")
+    # [end:bar_plot]
+
+
 def irregular_plot() -> None:
     """River flow gaugings, taken by hand at irregular times, drawn as points."""
+    df = gaugings()
     # [start:irregular_plot]
-    tf = ts.TimeFrame(gaugings(), "time", resolution="PT1M", periodicity="irregular")
-    tf = tf.with_column_metadata({"flow": {"label": "Gauged flow", "units": "m³/s"}})
-
+    tf = ts.TimeFrame(df, "time", resolution="PT1M", periodicity="irregular")
     tf.plot("flow")
     # [end:irregular_plot]
 

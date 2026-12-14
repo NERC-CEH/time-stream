@@ -32,7 +32,13 @@ from matplotlib.ticker import AutoMinorLocator, FuncFormatter, MaxNLocator, Null
 
 from time_stream.exceptions import ColumnNotFoundError, ColumnTypeError
 from time_stream.types import PlotStyle, TimeAnchor
-from time_stream.utils import check_columns_in_dataframe, check_literal_value, check_time_zone, pad_time
+from time_stream.utils import (
+    check_columns_in_dataframe,
+    check_literal_value,
+    check_time_zone,
+    get_date_filter,
+    pad_time,
+)
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
@@ -62,6 +68,13 @@ FLAG_MOST = "#1a1a1a"
 # Windows of this many days get one tick label per month, as month initials
 MONTH_AXIS_DAYS = (85, 400)
 
+# Default figure layout, in inches
+FIGURE_WIDTH = 10.0
+PANEL_HEIGHT = 4.0
+FLAG_ROW_HEIGHT = 0.3
+FLAG_STRIP_MIN_HEIGHT = 0.4
+TITLES_HEIGHT = 0.6
+
 
 def plot_timeframe(
     tf: TimeFrame,
@@ -87,11 +100,10 @@ def plot_timeframe(
     Returns:
         The matplotlib figure.
     """
-    panels = _panels(tf, columns, subplots)
-    plotted = [column for panel in panels for column in panel]
-    styles: dict[str, PlotStyle] = {column: _plot_style(tf, column, plot_style) for column in plotted}
-    envelope_columns = _selected(envelope, plotted, "envelope")
-    mean_columns = _selected(long_term_mean, plotted, "long_term_mean")
+    panels, columns_to_plot = _panels(tf, columns, subplots)
+    styles: dict[str, PlotStyle] = {column: _plot_style(tf, column, plot_style) for column in columns_to_plot}
+    envelope_columns = _selected(envelope, columns_to_plot, "envelope")
+    mean_columns = _selected(long_term_mean, columns_to_plot, "long_term_mean")
     flag_levels = _flag_levels(tf, flags)
     shown_flags = {flag for levels in flag_levels.values() for flag in levels}
     unknown_flags = sorted(set(flag_colors or {}) - shown_flags)
@@ -105,19 +117,20 @@ def plot_timeframe(
     if start is not None and end is not None and start > end:
         raise ValueError(f"'start' must not be after 'end'. Got: {start} > {end}")
 
-    window = _window(tf, [*plotted, *flag_levels], start, end)
+    window = _window(tf, [*columns_to_plot, *flag_levels], start, end)
     times, starts, ends = _intervals(window[tf.time_name], tf.resolution, tf.time_anchor)
 
     statistics, record = _time_of_year_statistics(
         tf, window, envelope_columns, mean_columns, start, end, reference_interval
     )
 
-    width, height = figsize or (10.0, 4.0 * len(panels) + 0.3 * len(flag_levels) + 0.6)
+    flag_strip_height = max(FLAG_ROW_HEIGHT * len(flag_levels), FLAG_STRIP_MIN_HEIGHT) if flag_levels else 0.0
+    width, height = figsize or (FIGURE_WIDTH, PANEL_HEIGHT * len(panels) + flag_strip_height + TITLES_HEIGHT)
     fig = plt.figure(figsize=(width, height), layout="constrained")
-    height_ratios = [4.0] * len(panels) + ([max(0.3 * len(flag_levels), 0.4)] if flag_levels else [])
+    height_ratios = [PANEL_HEIGHT] * len(panels) + ([flag_strip_height] if flag_levels else [])
     axes = fig.subplots(len(height_ratios), 1, sharex=True, squeeze=False, height_ratios=height_ratios)[:, 0]
 
-    colors = _colors(tf, plotted)
+    colors = _colors(tf, columns_to_plot)
     legend: dict[str, Artist] = {}
     for ax, panel in zip(axes, panels):
         panel_legend = _draw_panel(
@@ -163,7 +176,9 @@ def plot_timeframe(
     return fig
 
 
-def _panels(tf: TimeFrame, columns: str | Sequence[str | Sequence[str]] | None, subplots: bool) -> list[list[str]]:
+def _panels(
+    tf: TimeFrame, columns: str | Sequence[str | Sequence[str]] | None, subplots: bool
+) -> tuple[list[list[str]], list[str]]:
     """Group the columns to plot into panels.
 
     Args:
@@ -172,7 +187,7 @@ def _panels(tf: TimeFrame, columns: str | Sequence[str | Sequence[str]] | None, 
         subplots: Whether to give every column its own panel.
 
     Returns:
-        The columns in each panel.
+        The columns in each panel, and all the columns to plot.
 
     Raises:
         ColumnNotFoundError: If there are no columns to plot, or a column does not exist.
@@ -193,12 +208,12 @@ def _panels(tf: TimeFrame, columns: str | Sequence[str | Sequence[str]] | None, 
     if not panels or not all(panels):
         raise ColumnNotFoundError("No columns to plot.")
 
-    plotted = [column for panel in panels for column in panel]
-    check_columns_in_dataframe(tf.df, plotted)
-    for column in plotted:
+    columns_to_plot = [column for panel in panels for column in panel]
+    check_columns_in_dataframe(tf.df, columns_to_plot)
+    for column in columns_to_plot:
         if column == tf.time_name or not tf.df[column].dtype.is_numeric():
             raise ColumnTypeError(f"Column '{column}' is not numeric, so cannot be plotted.")
-    return panels
+    return panels, columns_to_plot
 
 
 def _plot_style(tf: TimeFrame, column: str, plot_style: PlotStyle | dict[str, PlotStyle] | None) -> PlotStyle:
@@ -212,12 +227,16 @@ def _plot_style(tf: TimeFrame, column: str, plot_style: PlotStyle | dict[str, Pl
     Returns:
         The plot style.
     """
+    if isinstance(plot_style, dict):
+        unknown_columns = sorted(set(plot_style) - set(tf.df.columns))
+        if unknown_columns:
+            raise ColumnNotFoundError(f"'plot_style' columns not found in the TimeFrame: {unknown_columns}")
     style = plot_style.get(column) if isinstance(plot_style, dict) else plot_style
     if style is None:
         style = tf.column_metadata[column].get(PLOT_STYLE)
     if style is None:
         style = _default_style(tf)
-    check_literal_value(style, PlotStyle, "plot_style")
+    check_literal_value(style, PlotStyle, PLOT_STYLE)
     return style
 
 
@@ -240,12 +259,12 @@ def _default_style(tf: TimeFrame) -> PlotStyle:
     return "step"
 
 
-def _selected(value: bool | str | Sequence[str], plotted: list[str], name: str) -> list[str]:
+def _selected(value: bool | str | Sequence[str], columns_to_plot: list[str], name: str) -> list[str]:
     """The columns an option applies to.
 
     Args:
-        value: ``True`` for every plotted column, ``False`` for none, or the column name(s).
-        plotted: The columns being plotted.
+        value: ``True`` for every column to plot, ``False`` for none, or the column name(s).
+        columns_to_plot: The columns to plot.
         name: The name of the option, used in the error message.
 
     Returns:
@@ -255,9 +274,9 @@ def _selected(value: bool | str | Sequence[str], plotted: list[str], name: str) 
         ColumnNotFoundError: If a selected column is not being plotted.
     """
     if isinstance(value, bool):
-        return list(plotted) if value else []
+        return list(columns_to_plot) if value else []
     selected = [value] if isinstance(value, str) else list(value)
-    not_plotted = [column for column in selected if column not in plotted]
+    not_plotted = [column for column in selected if column not in columns_to_plot]
     if not_plotted:
         raise ColumnNotFoundError(f"'{name}' columns are not being plotted: {not_plotted}")
     return selected
@@ -324,12 +343,8 @@ def _window(tf: TimeFrame, columns: list[str], start: datetime | None, end: date
     Raises:
         ValueError: If there is nothing to plot in the window.
     """
-    time = pl.col(tf.time_name)
-    df = tf.df.select(tf.time_name, *dict.fromkeys(columns))
-    if start is not None:
-        df = df.filter(time >= start)
-    if end is not None:
-        df = df.filter(time <= end)
+    date_filter = get_date_filter(tf.time_name, (start, end), tf.df[tf.time_name].dtype)
+    df = tf.df.select(tf.time_name, *dict.fromkeys(columns)).filter(date_filter)
 
     periodicity = tf.periodicity
     if periodicity is not None and (not df.is_empty() or (start is not None and end is not None)):
@@ -358,8 +373,8 @@ def _intervals(
     """The time of each value, and the interval it is valid over.
 
     A ``start`` anchored value is valid over ``[t, t + resolution)`` and an ``end`` anchored one over
-    ``(t - resolution, t]``. A ``point`` value is valid only at ``t``, so gets ``[t, t + resolution)`` for drawing as
-    steps or bars.
+    ``(t - resolution, t]``. A ``point`` value is valid only at ``t``, so gets ``[t, t + resolution)``, for the flag
+    strip, missing shading, and steps or bars if chosen.
 
     Args:
         times: The time column.
@@ -469,13 +484,8 @@ def _time_of_year_statistics(
     )
 
     # The months of the first and last values the statistics were calculated from
-    time = pl.col(tf.time_name)
-    used = tf.df.select(tf.time_name, *columns)
-    record_start, record_end = reference_interval or (None, None)
-    if record_start is not None:
-        used = used.filter(time >= record_start)
-    if record_end is not None:
-        used = used.filter(time <= record_end)
+    date_filter = get_date_filter(tf.time_name, reference_interval or (None, None), tf.df[tf.time_name].dtype)
+    used = tf.df.select(tf.time_name, *columns).filter(date_filter)
     months = used.filter(pl.any_horizontal(pl.col(columns).is_not_null()))[tf.time_name].sort().dt.strftime("%B %Y")
     record = (months[0], months[-1]) if not months.is_empty() else None
     return by_row, record

@@ -109,7 +109,9 @@ class TestPanels:
     )
     def test_panels(self, columns: Any, subplots: bool, expected: list[list[str]]) -> None:
         """Columns are grouped into panels."""
-        assert _panels(_two_years(), columns, subplots) == expected
+        panels, columns_to_plot = _panels(_two_years(), columns, subplots)
+        assert panels == expected
+        assert columns_to_plot == [column for panel in expected for column in panel]
 
     @pytest.mark.parametrize("columns", ["missing", [["flow"], []], []], ids=["unknown", "empty panel", "none"])
     def test_no_or_unknown_columns(self, columns: Any) -> None:
@@ -537,6 +539,19 @@ class TestPlot:
         bars = [patch for patch in fig.axes[0].patches if isinstance(patch, Rectangle)]
         assert [bar.get_height() for bar in bars] == [3.0, 1.0]
         assert [bar.get_width() for bar in bars] == [1.0, 1.0]
+
+    def test_plot_style_unknown_column(self) -> None:
+        """A plot_style mapping naming a column not in the TimeFrame raises."""
+        with pytest.raises(ColumnNotFoundError, match="'plot_style' columns not found in the TimeFrame: \\['flw'\\]"):
+            self.setup_tf().plot("flow", plot_style={"flw": "bar"})
+
+    def test_plot_style_column_not_plotted(self) -> None:
+        """A plot_style mapping may name columns in the TimeFrame that are not being plotted."""
+        fig = self.setup_tf().plot(
+            "flow", datetime(2024, 1, 1), datetime(2024, 1, 3), plot_style={"flow": "bar", "level": "line"}
+        )
+        bars = [patch for patch in fig.axes[0].patches if isinstance(patch, Rectangle)]
+        assert [bar.get_height() for bar in bars] == [3.0, 1.0]
 
     def test_envelope_and_mean(self) -> None:
         """The envelope fills above the maximum and below the minimum, and the mean is dashed."""
