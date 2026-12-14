@@ -38,6 +38,7 @@ from time_stream.utils import (
     check_columns_in_dataframe,
     check_literal_value,
     check_time_zone,
+    get_date_filter,
     pad_time,
     truncate_to_period,
 )
@@ -804,13 +805,8 @@ class TimeOfYearAggregationPipeline(AggregationPipeline):
         Returns:
             The rows to aggregate.
         """
-        time = pl.col(self.ctx.time_name)
-        start, end = self.reference_interval or (None, None)
-        if start is not None:
-            df = df.filter(time >= start)
-        if end is not None:
-            df = df.filter(time <= end)
-        return df
+        interval = self.reference_interval or (None, None)
+        return df.filter(get_date_filter(self.ctx.time_name, interval, df[self.ctx.time_name].dtype))
 
     def _get_grouper(self, df: pl.DataFrame) -> GroupBy:
         """Return a ``group_by`` grouper on the slot key."""
