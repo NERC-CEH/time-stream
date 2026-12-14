@@ -167,8 +167,8 @@ def plot_timeframe(
     _format_time_axis(axes[-1], x_start, x_end)
 
     axes[0].set_title(title or tf.metadata.get(TITLE) or "", loc="left", fontsize="x-large")
-    years = window[tf.time_name].dt.year().to_numpy()
-    axes[0].set_title(_period_label(int(years.min()), int(years.max())), loc="right", fontsize="x-large")
+    years = window[tf.time_name].dt.year()
+    axes[0].set_title(_period_label(years[0], years[-1]), loc="right", fontsize="x-large")
     if record is not None:
         # All the data is the period of record; a reference interval only covers part of it
         record_name = "Reference interval" if any(reference_interval or ()) else "Period of record"
@@ -588,8 +588,11 @@ def _y_limits(
         upper = above.min() if above.size else upper
 
     if ylim is not None:
-        lower = lower if ylim[0] is None else ylim[0]
-        upper = upper if ylim[1] is None else ylim[1]
+        bottom, top = ylim
+        if bottom is not None:
+            lower = bottom
+        if top is not None:
+            upper = top
     return float(lower), float(upper)
 
 
